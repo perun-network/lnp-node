@@ -75,6 +75,7 @@ shellexpand = { version = "2", optional = true }
 rpassword = { version = "5.0.1", optional = true }
 # IPC
 zmq = { package = "zmq2", version = "0.5.0" }
+rand = "0.8"
 
 [dev-dependencies]
 strict_encoding_test = "0.9.0"

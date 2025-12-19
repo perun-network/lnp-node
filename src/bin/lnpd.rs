@@ -27,12 +27,8 @@
 
 #[macro_use]
 extern crate log;
-
-use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr};
-use std::path::{Path, PathBuf};
-
 use amplify::empty;
+use bitcoin::util::bip32::ExtendedPrivKey;
 use bitcoin::XpubIdentifier;
 use clap::Parser;
 use internet2::addr::LocalNode;
@@ -40,8 +36,11 @@ use lnp_node::lnpd::{self, read_node_key_file, Command, Opts};
 use lnp_node::{Config, Error};
 use lnp_rpc::ListenAddr;
 use microservices::cli::LogStyle;
+use rand::RngCore;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
 use strict_encoding::{StrictDecode, StrictEncode};
-use wallet::hd::DerivationAccount;
 
 fn main() -> Result<(), Error> {
     println!("lnpd: lightning node management microservice");
@@ -106,10 +105,7 @@ fn init(config: &Config, key_path: &Path) -> Result<(), Error> {
 
     use bitcoin::secp256k1::Secp256k1;
     use bitcoin::util::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey};
-    use lnp_node::lnpd::funding::FundingWallet;
     use lnp_node::{LNP_NODE_FUNDING_WALLET, LNP_NODE_MASTER_KEY_FILE};
-    use miniscript::descriptor::{Descriptor, Wpkh};
-    use wallet::hd::TerminalStep;
     use wallet::psbt::sign::MemorySigningAccount;
 
     let secp = Secp256k1::new();
@@ -128,8 +124,7 @@ fn init(config: &Config, key_path: &Path) -> Result<(), Error> {
     wallet_path.push(LNP_NODE_MASTER_KEY_FILE);
     let signing_account = if !wallet_path.exists() {
         println!("Signing account '{}' ... {}", LNP_NODE_MASTER_KEY_FILE, "creating".action());
-        let xpriv = rpassword::read_password_from_tty(Some("Please enter your master xpriv: "))?;
-        let xpriv = ExtendedPrivKey::from_str(&xpriv)?;
+        let xpriv = generate_master_xpriv()?;
         let derivation = DerivationPath::from_str("m/9735h").expect("hardcoded derivation path");
         let xpriv_account = xpriv.derive_priv(&secp, &derivation)?;
         let xpubid = xpriv.identifier(&secp);
@@ -161,8 +156,13 @@ fn init(config: &Config, key_path: &Path) -> Result<(), Error> {
 
     let mut wallet_path = config.data_dir.clone();
     wallet_path.push(LNP_NODE_FUNDING_WALLET);
-    let funding_wallet = if !wallet_path.exists() {
-        println!("Funding wallet '{}' ... {}", LNP_NODE_FUNDING_WALLET, "creating".action());
+    if !wallet_path.exists() {
+        println!(
+            "Funding wallet '{}' ... {} (manual mode)",
+            LNP_NODE_FUNDING_WALLET,
+            "stubbed".action()
+        );
+
         let account_path = &[chain_index, 2][..];
         let node_xpriv = signing_account.account_xpriv();
         let account_xpriv = node_xpriv.derive_priv(
@@ -175,21 +175,32 @@ fn init(config: &Config, key_path: &Path) -> Result<(), Error> {
                 .collect::<Result<Vec<_>, _>>()
                 .expect("hardcoded derivation indexes"),
         )?;
-        let account = DerivationAccount::with(
-            &secp,
-            *signing_account.master_id(),
-            account_xpriv,
-            account_path,
-            vec![TerminalStep::range(0u16, 1u16), TerminalStep::Wildcard],
-        );
-        let descriptor = Descriptor::Wpkh(Wpkh::new(account)?);
-        FundingWallet::new(&config.chain, wallet_path, descriptor, &config.electrum_url)?
+
+        let receive_path = DerivationPath::from_str("m/0/0").unwrap();
+        let receive_xprv = account_xpriv.derive_priv(&secp, &receive_path)?;
+
+        let network = if config.chain.chain_params().is_testnet {
+            bitcoin::Network::Signet
+        } else {
+            bitcoin::Network::Bitcoin
+        };
+
+        let receive_secp_pk =
+            bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &receive_xprv.private_key);
+        let receive_pk = bitcoin::PublicKey::new(receive_secp_pk);
+        let receive_addr = bitcoin::Address::p2wpkh(&receive_pk, network).unwrap();
+
+        println!("=== FUND YOUR NODE ===");
+        println!("Receive address: {}", receive_addr);
+        println!("Path: m/9735h/{}/2h/0/0", chain_index);
+        println!("Fund via Bitcoin Core signet faucet or bitcoin-cli");
+        println!("====================");
+
+        // Create empty stub file
+        fs::File::create(&wallet_path)?;
     } else {
         println!("Funding wallet '{}' ... {}", LNP_NODE_FUNDING_WALLET, "found".progress());
-        FundingWallet::with(&config.chain, wallet_path, &config.electrum_url)?
-    };
-    println!("Funding wallet: {}", funding_wallet.descriptor().announce());
-
+    }
     let node_key = if !key_path.exists() {
         println!("Node key file '{}' ... {}", key_path.display(), "creating".action());
 
@@ -214,4 +225,10 @@ fn init(config: &Config, key_path: &Path) -> Result<(), Error> {
     println!("{}", "Node initialization complete\n".ended());
 
     exit(0);
+}
+
+fn generate_master_xpriv() -> Result<ExtendedPrivKey, bitcoin::util::bip32::Error> {
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    ExtendedPrivKey::new_master(bitcoin::Network::Bitcoin, &seed)
 }

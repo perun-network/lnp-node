@@ -1386,6 +1386,7 @@ dependencies = [
  "microservices",
  "miniscript",
  "nix",
+ "rand 0.8.5",
  "rpassword",
  "serde 1.0.219",
  "serde_json",
